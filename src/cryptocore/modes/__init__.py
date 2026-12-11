@@ -5,7 +5,7 @@ from cryptocore.modes.ecb import decrypt_ecb, encrypt_ecb
 from cryptocore.modes.gcm import AuthenticationError, GCM
 from cryptocore.modes.ofb import decrypt_ofb, encrypt_ofb
 
-SUPPORTED_MODES = ("ecb", "cbc", "cfb", "ofb", "ctr", "gcm")
+SUPPORTED_MODES = ("ecb", "cbc", "cfb", "ofb", "ctr", "gcm", "etm")
 
 __all__ = [
     "SUPPORTED_MODES",

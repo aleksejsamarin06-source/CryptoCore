@@ -1,5 +1,7 @@
 import contextlib
 import io
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,20 +13,18 @@ from cryptocore.cli import main
 from cryptocore.modes.gcm import AuthenticationError, GCM
 
 
-class GcmVectorTests(unittest.TestCase):
-    def test_nist_empty_plaintext(self):
-        gcm = GCM(bytes(16), bytes(12))
-        ciphertext, tag = gcm.encrypt_detached(b"")
+class GcmSprint6Tests(unittest.TestCase):
+    def test_1_nist_sp_800_38d_vectors(self):
+        empty_gcm = GCM(bytes(16), bytes(12))
+        ciphertext, tag = empty_gcm.encrypt_detached(b"")
         self.assertEqual(ciphertext, b"")
         self.assertEqual(tag.hex(), "58e2fccefa7e3061367f1d57a4e7455a")
 
-    def test_nist_single_block(self):
-        gcm = GCM(bytes(16), bytes(12))
-        ciphertext, tag = gcm.encrypt_detached(bytes(16))
+        block_gcm = GCM(bytes(16), bytes(12))
+        ciphertext, tag = block_gcm.encrypt_detached(bytes(16))
         self.assertEqual(ciphertext.hex(), "0388dace60b6a392f328c2b971b2fe78")
         self.assertEqual(tag.hex(), "ab6e47d42cec13bdf53a67b21257bddf")
 
-    def test_nist_vector_with_aad(self):
         key = bytes.fromhex("feffe9928665731c6d6a8f9467308308")
         nonce = bytes.fromhex("cafebabefacedbaddecaf888")
         plaintext = bytes.fromhex(
@@ -40,60 +40,115 @@ class GcmVectorTests(unittest.TestCase):
             "21d514b25466931c7d8f6a5aac84aa05"
             "1ba30b396a0aac973d58e091"
         )
-
-        gcm = GCM(key, nonce)
-        ciphertext, tag = gcm.encrypt_detached(plaintext, aad)
+        aad_gcm = GCM(key, nonce)
+        ciphertext, tag = aad_gcm.encrypt_detached(plaintext, aad)
         self.assertEqual(ciphertext, expected_ciphertext)
         self.assertEqual(tag.hex(), "5bc94fbc3221a5db94fae95ae7121a47")
-        self.assertEqual(gcm.decrypt_detached(ciphertext, tag, aad), plaintext)
+        self.assertEqual(aad_gcm.decrypt_detached(ciphertext, tag, aad), plaintext)
 
-    def test_non_96_bit_nonce_round_trip(self):
-        key = bytes.fromhex("00" * 16)
-        nonce = bytes.fromhex("0102030405060708")
-        gcm = GCM(key, nonce)
-        encrypted = gcm.encrypt(b"message", b"aad")
-        self.assertEqual(gcm.decrypt(encrypted, b"aad"), b"message")
-
-        reference = AES.new(key, AES.MODE_GCM, nonce=nonce)
-        reference.update(b"aad")
-        reference_ciphertext, reference_tag = reference.encrypt_and_digest(b"message")
-        self.assertEqual(encrypted[len(nonce):-16], reference_ciphertext)
-        self.assertEqual(encrypted[-16:], reference_tag)
-
-
-class GcmSecurityTests(unittest.TestCase):
-    def test_wrong_aad_ciphertext_and_tag_fail(self):
+    def test_2_encrypt_decrypt_round_trip_with_same_aad(self):
         key = bytes.fromhex("00112233445566778899aabbccddeeff")
-        encrypted = GCM(key, bytes(12)).encrypt(b"secret message", b"correct")
+        plaintext = b"round-trip plaintext of arbitrary length"
+        aad = b"authenticated metadata"
+        encrypted = GCM(key).encrypt(plaintext, aad)
+        nonce = encrypted[:12]
+        self.assertEqual(GCM(key, nonce).decrypt(encrypted, aad), plaintext)
 
+    def test_3_wrong_aad_causes_authentication_failure(self):
+        key = bytes.fromhex("00112233445566778899aabbccddeeff")
+        gcm = GCM(key, bytes(12))
+        encrypted = gcm.encrypt(b"secret message", b"correct aad")
         with self.assertRaises(AuthenticationError):
-            GCM(key, bytes(12)).decrypt(encrypted, b"wrong")
+            GCM(key, bytes(12)).decrypt(encrypted, b"wrong aad")
+
+    def test_4_ciphertext_and_tag_tampering_are_detected(self):
+        key = bytes.fromhex("00112233445566778899aabbccddeeff")
+        encrypted = GCM(key, bytes(12)).encrypt(b"secret message", b"aad")
 
         for position in (12, len(encrypted) - 1):
             tampered = bytearray(encrypted)
             tampered[position] ^= 1
             with self.subTest(position=position):
                 with self.assertRaises(AuthenticationError):
-                    GCM(key, bytes(12)).decrypt(bytes(tampered), b"correct")
+                    GCM(key, bytes(12)).decrypt(bytes(tampered), b"aad")
 
-    def test_generated_nonces_are_unique(self):
+    def test_5_random_nonce_is_unique_for_1000_encryptions(self):
         key = bytes(16)
-        nonces = {GCM(key).nonce for _ in range(1000)}
+        nonces = {GCM(key).encrypt(b"nonce test")[:12] for _ in range(1000)}
         self.assertEqual(len(nonces), 1000)
 
-    def test_empty_and_large_aad(self):
+    def test_6_empty_aad(self):
         key = bytes.fromhex("102030405060708090a0b0c0d0e0f000")
-        for aad in (b"", b"large aad block" * 10000):
-            with self.subTest(size=len(aad)):
-                gcm = GCM(key)
-                encrypted = gcm.encrypt(b"payload", aad)
-                self.assertEqual(gcm.decrypt(encrypted, aad), b"payload")
+        gcm = GCM(key)
+        encrypted = gcm.encrypt(b"payload", b"")
+        self.assertEqual(gcm.decrypt(encrypted, b""), b"payload")
+
+    def test_7_large_aad(self):
+        key = bytes.fromhex("102030405060708090a0b0c0d0e0f000")
+        aad = b"A" * (1024 * 1024)
+        gcm = GCM(key)
+        encrypted = gcm.encrypt(b"payload", aad)
+        self.assertEqual(gcm.decrypt(encrypted, aad), b"payload")
+
+    @unittest.skipUnless(shutil.which("openssl"), "OpenSSL не найден в PATH")
+    def test_8_openssl_gcm_compatibility_when_enc_supports_aead(self):
+        key = bytes.fromhex("00112233445566778899aabbccddeeff")
+        nonce = bytes.fromhex("0102030405060708090a0b0c")
+        plaintext = b"OpenSSL GCM compatibility"
+        expected_ciphertext, expected_tag = GCM(key, nonce).encrypt_detached(plaintext)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            source = directory / "plain.bin"
+            encrypted = directory / "openssl-gcm.bin"
+            source.write_bytes(plaintext)
+            result = subprocess.run(
+                [
+                    "openssl", "enc", "-aes-128-gcm", "-e",
+                    "-K", key.hex(), "-iv", nonce.hex(),
+                    "-in", str(source), "-out", str(encrypted),
+                ],
+                capture_output=True,
+                text=True,
+            )
+
+            if result.returncode != 0 and "AEAD ciphers not supported" in result.stderr:
+                self.skipTest("openssl enc не поддерживает AEAD/GCM в этой версии")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(encrypted.read_bytes(), expected_ciphertext + expected_tag)
+
+    def test_9_encrypt_then_mac_authentication(self):
+        aead = EncryptThenMAC(b"master key material", "ctr")
+        encrypted = aead.encrypt(b"protected", b"metadata")
+        self.assertNotEqual(aead.encryption_key, aead.mac_key[:16])
+        self.assertEqual(aead.decrypt(encrypted, b"metadata"), b"protected")
+
+        tampered = bytearray(encrypted)
+        tampered[20] ^= 1
+        with self.assertRaises(AuthenticationError):
+            aead.decrypt(bytes(tampered), b"metadata")
+        with self.assertRaises(AuthenticationError):
+            aead.decrypt(encrypted, b"other metadata")
+
+    def test_non_96_bit_nonce_matches_reference_implementation(self):
+        key = bytes(16)
+        nonce = bytes.fromhex("0102030405060708")
+        aad = b"aad"
+        plaintext = b"message"
+        ciphertext, tag = GCM(key, nonce).encrypt_detached(plaintext, aad)
+
+        reference = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        reference.update(aad)
+        reference_ciphertext, reference_tag = reference.encrypt_and_digest(plaintext)
+        self.assertEqual(ciphertext, reference_ciphertext)
+        self.assertEqual(tag, reference_tag)
 
 
-class GcmCliTests(unittest.TestCase):
-    def test_full_cycle_and_authentication_failure_does_not_write(self):
-        key = "00112233445566778899aabbccddeeff"
-        aad = "aabbccddeeff"
+class AeadCliTests(unittest.TestCase):
+    KEY = "00112233445566778899aabbccddeeff"
+
+    def test_gcm_cli_failure_does_not_create_plaintext(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
             source = directory / "plain.bin"
@@ -103,44 +158,102 @@ class GcmCliTests(unittest.TestCase):
             source.write_bytes(b"GCM file payload")
 
             with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([
+                    "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", self.KEY,
+                    "--aad", "aabb", "--input", str(source), "--output", str(encrypted),
+                ]), 0)
+                self.assertEqual(main([
+                    "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", self.KEY,
+                    "--aad", "aabb", "--input", str(encrypted), "--output", str(decrypted),
+                ]), 0)
+
+            self.assertEqual(decrypted.read_bytes(), source.read_bytes())
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = main([
+                    "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", self.KEY,
+                    "--aad", "00", "--input", str(encrypted), "--output", str(failed_output),
+                ])
+
+            self.assertEqual(code, 1)
+            self.assertIn("Authentication failed", stderr.getvalue())
+            self.assertFalse(failed_output.exists())
+
+    def test_gcm_cli_tampering_does_not_create_plaintext(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            source = directory / "plain.bin"
+            encrypted = directory / "cipher.bin"
+            failed_output = directory / "must-not-exist.bin"
+            source.write_bytes(b"GCM tampering test")
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                main([
+                    "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", self.KEY,
+                    "--aad", "aabb", "--input", str(source), "--output", str(encrypted),
+                ])
+            tampered = bytearray(encrypted.read_bytes())
+            tampered[12] ^= 1
+            encrypted.write_bytes(tampered)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = main([
+                    "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", self.KEY,
+                    "--aad", "aabb", "--input", str(encrypted), "--output", str(failed_output),
+                ])
+
+            self.assertEqual(code, 1)
+            self.assertFalse(failed_output.exists())
+
+    def test_etm_cli_round_trip(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            source = directory / "plain.bin"
+            encrypted = directory / "cipher.etm"
+            decrypted = directory / "decoded.bin"
+            source.write_bytes(b"Encrypt-then-MAC CLI payload")
+
+            with contextlib.redirect_stdout(io.StringIO()):
                 encrypt_code = main([
-                    "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", key,
-                    "--aad", aad, "--input", str(source), "--output", str(encrypted),
+                    "--algorithm", "aes", "--mode", "etm", "--encrypt", "--key", self.KEY,
+                    "--aad", "aabbcc", "--input", str(source), "--output", str(encrypted),
                 ])
                 decrypt_code = main([
-                    "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", key,
-                    "--aad", aad, "--input", str(encrypted), "--output", str(decrypted),
+                    "--algorithm", "aes", "--mode", "etm", "--decrypt", "--key", self.KEY,
+                    "--aad", "aabbcc", "--input", str(encrypted), "--output", str(decrypted),
                 ])
 
             self.assertEqual(encrypt_code, 0)
             self.assertEqual(decrypt_code, 0)
             self.assertEqual(decrypted.read_bytes(), source.read_bytes())
-            self.assertEqual(len(encrypted.read_bytes()), 12 + len(source.read_bytes()) + 16)
+            self.assertEqual(len(encrypted.read_bytes()), 16 + len(source.read_bytes()) + 32)
+
+    def test_etm_cli_rejects_tampering_without_output(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            source = directory / "plain.bin"
+            encrypted = directory / "cipher.etm"
+            failed_output = directory / "must-not-exist.bin"
+            source.write_bytes(b"protected CLI data")
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                main([
+                    "--algorithm", "aes", "--mode", "etm", "--encrypt", "--key", self.KEY,
+                    "--aad", "aabb", "--input", str(source), "--output", str(encrypted),
+                ])
+            tampered = bytearray(encrypted.read_bytes())
+            tampered[16] ^= 1
+            encrypted.write_bytes(tampered)
 
             with contextlib.redirect_stderr(io.StringIO()):
-                failure_code = main([
-                    "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", key,
-                    "--aad", "00", "--input", str(encrypted), "--output", str(failed_output),
+                code = main([
+                    "--algorithm", "aes", "--mode", "etm", "--decrypt", "--key", self.KEY,
+                    "--aad", "aabb", "--input", str(encrypted), "--output", str(failed_output),
                 ])
-            self.assertEqual(failure_code, 1)
+
+            self.assertEqual(code, 1)
             self.assertFalse(failed_output.exists())
-
-
-class EncryptThenMacTests(unittest.TestCase):
-    def test_round_trip_and_key_separation(self):
-        aead = EncryptThenMAC(b"master key material", "ctr")
-        self.assertNotEqual(aead.encryption_key, aead.mac_key[:16])
-        encrypted = aead.encrypt(b"protected", b"metadata")
-        self.assertEqual(aead.decrypt(encrypted, b"metadata"), b"protected")
-
-    def test_tampering_fails_before_decryption(self):
-        aead = EncryptThenMAC(b"master key material", "ctr")
-        encrypted = bytearray(aead.encrypt(b"protected", b"metadata"))
-        encrypted[20] ^= 1
-        with self.assertRaises(AuthenticationError):
-            aead.decrypt(bytes(encrypted), b"metadata")
-        with self.assertRaises(AuthenticationError):
-            aead.decrypt(bytes(encrypted), b"other metadata")
 
 
 if __name__ == "__main__":

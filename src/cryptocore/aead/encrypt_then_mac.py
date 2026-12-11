@@ -1,5 +1,6 @@
 import secrets
 
+from cryptocore.aes_block import check_key
 from cryptocore.csprng import generate_random_bytes
 from cryptocore.mac import HMAC, hmac_sha256
 from cryptocore.modes.cbc import decrypt_cbc, encrypt_cbc
@@ -19,18 +20,26 @@ _AUTHENTICATION_LABEL = b"CryptoCore Encrypt-then-MAC authentication key\x01"
 class EncryptThenMAC:
     """Составная AEAD-схема Encrypt-then-MAC с HMAC-SHA-256."""
 
-    def __init__(self, master_key: bytes, mode: str = "ctr"):
+    def __init__(self, master_key: bytes, mode: str = "ctr", *, encryption_key_size: int = 16) -> None:
+        """Получить ключи для шифрования и MAC из мастер-ключа."""
         if not master_key:
             raise ValueError("Master key не должен быть пустым")
+        if encryption_key_size not in (16, 32):
+            raise ValueError("Длина ключа шифрования должна быть 16 или 32 байта")
         self.mode = self._validate_mode(mode)
-        self.encryption_key = hmac_sha256(master_key, _ENCRYPTION_LABEL)[:16]
-        self.mac_key = hmac_sha256(master_key, _AUTHENTICATION_LABEL)
+        if encryption_key_size == 32:
+            context = f"CryptoCore ETM AES-256-{mode} ".encode("ascii")
+            self.encryption_key = hmac_sha256(master_key, context + b"encryption")
+            self.mac_key = hmac_sha256(master_key, context + b"authentication")
+        else:
+            self.encryption_key = hmac_sha256(master_key, _ENCRYPTION_LABEL)[:16]
+            self.mac_key = hmac_sha256(master_key, _AUTHENTICATION_LABEL)
 
     @classmethod
-    def from_keys(cls, encryption_key: bytes, mac_key: bytes, mode: str = "ctr"):
+    def from_keys(cls, encryption_key: bytes, mac_key: bytes, mode: str = "ctr") -> "EncryptThenMAC":
+        """Создать схему с отдельными готовыми ключами."""
         instance = cls.__new__(cls)
-        if len(encryption_key) != 16:
-            raise ValueError("Ключ шифрования AES-128 должен быть длиной 16 байт")
+        check_key(encryption_key)
         if not mac_key:
             raise ValueError("Ключ MAC не должен быть пустым")
         instance.mode = cls._validate_mode(mode)
@@ -65,6 +74,7 @@ class EncryptThenMAC:
         return functions[self.mode](ciphertext, self.encryption_key, iv)
 
     def encrypt(self, plaintext: bytes, aad: bytes = b"", iv: bytes | None = None) -> bytes:
+        """Зашифровать данные и добавить тег к пакету с IV."""
         iv = generate_random_bytes(IV_SIZE) if iv is None else bytes(iv)
         if len(iv) != IV_SIZE:
             raise ValueError("IV должен быть длиной 16 байт")
@@ -78,6 +88,7 @@ class EncryptThenMAC:
         return authenticated_ciphertext + tag
 
     def decrypt(self, data: bytes, aad: bytes = b"") -> bytes:
+        """Проверить тег пакета и затем вернуть открытый текст."""
         data = bytes(data)
         if len(data) < IV_SIZE + TAG_SIZE:
             raise AuthenticationError("входные данные Encrypt-then-MAC слишком короткие")
@@ -104,6 +115,7 @@ def encrypt_then_mac(
         iv: bytes | None = None,
         mode: str = "ctr",
 ) -> bytes:
+    """Зашифровать и аутентифицировать сообщение с готовыми ключами."""
     return EncryptThenMAC.from_keys(encryption_key, mac_key, mode).encrypt(plaintext, aad, iv)
 
 
@@ -114,4 +126,5 @@ def decrypt_then_verify(
         aad: bytes = b"",
         mode: str = "ctr",
 ) -> bytes:
+    """Проверить пакет и расшифровать его с готовыми ключами."""
     return EncryptThenMAC.from_keys(encryption_key, mac_key, mode).decrypt(data, aad)

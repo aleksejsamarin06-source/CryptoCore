@@ -4,6 +4,7 @@ from cryptocore.padding import BLOCK_SIZE, add_pkcs7_padding, remove_pkcs7_paddi
 
 
 def encrypt_ecb(data: bytes, key: bytes) -> bytes:
+    """Зашифровать данные в режиме ECB."""
     padded_data = add_pkcs7_padding(data)
     encrypted_blocks = []
 
@@ -14,6 +15,7 @@ def encrypt_ecb(data: bytes, key: bytes) -> bytes:
 
 
 def decrypt_ecb(data: bytes, key: bytes) -> bytes:
+    """Расшифровать данные в режиме ECB."""
     if len(data) == 0 or len(data) % BLOCK_SIZE != 0:
         raise ValueError("Шифртекст для ECB должен быть кратен 16 байтам")
 

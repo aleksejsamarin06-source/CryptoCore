@@ -8,6 +8,7 @@ CHUNK_SIZE = 8192
 
 
 def hash_file(algorithm: str, input_path: str) -> str:
+    """Прочитать файл частями и вернуть дайджест в hex."""
     path = Path(input_path)
 
     if algorithm == "sha256":

@@ -2,11 +2,14 @@ import argparse
 import secrets
 import sys
 from pathlib import Path
+from string import hexdigits
 from typing import NoReturn
 
+from cryptocore.aead import EncryptThenMAC
 from cryptocore.csprng import generate_random_bytes
-from cryptocore.file_io import read_file, write_file
+from cryptocore.file_io import open_private_key_file, read_file, write_file
 from cryptocore.hash import SUPPORTED_HASHES, hash_file
+from cryptocore.kdf import pbkdf2_hmac_sha256
 from cryptocore.mac import hmac_file
 from cryptocore.modes import AuthenticationError, GCM, SUPPORTED_MODES
 from cryptocore.modes import decrypt_cbc, decrypt_cfb, decrypt_ctr, decrypt_ecb, decrypt_ofb
@@ -15,6 +18,7 @@ from cryptocore.padding import BLOCK_SIZE
 
 
 def setup_output_encoding() -> None:
+    """Настроить текстовые потоки CLI на UTF-8, когда это возможно."""
     for stream in (sys.stdout, sys.stderr):
         try:
             reconfigure = getattr(stream, "reconfigure")
@@ -30,32 +34,30 @@ class RussianArgumentParser(argparse.ArgumentParser):
 
 
 def parse_key(key_hex: str) -> bytes:
-    if len(key_hex) != 32:
-        raise ValueError("Ключ должен быть hex-строкой длиной 32 символа")
+    """Разобрать ключ AES-128 или AES-256."""
+    if len(key_hex) not in (32, 64):
+        raise ValueError("Ключ AES должен содержать 32 или 64 hex-символа")
+    return parse_hex(key_hex, "Ключ AES")
 
-    try:
-        return bytes.fromhex(key_hex)
-    except ValueError as error:
-        raise ValueError("Ключ должен содержать только шестнадцатеричные символы") from error
+
+def parse_hex(value: str, label: str) -> bytes:
+    """Декодировать последовательность пар hex-символов."""
+    if len(value) % 2 or any(character not in hexdigits for character in value):
+        raise ValueError(f"{label}: ожидается hex-строка чётной длины")
+    return bytes.fromhex(value)
 
 
 def parse_iv(iv_hex: str) -> bytes:
     if len(iv_hex) != 32:
         raise ValueError("IV должен быть hex-строкой длиной 32 символа")
 
-    try:
-        return bytes.fromhex(iv_hex)
-    except ValueError as error:
-        raise ValueError("IV должен содержать только шестнадцатеричные символы") from error
+    return parse_hex(iv_hex, "IV")
 
 
 def parse_nonce(nonce_hex: str) -> bytes:
     if len(nonce_hex) != 24:
         raise ValueError("Nonce GCM должен быть hex-строкой длиной 24 символа")
-    try:
-        return bytes.fromhex(nonce_hex)
-    except ValueError as error:
-        raise ValueError("Nonce GCM должен содержать только шестнадцатеричные символы") from error
+    return parse_hex(nonce_hex, "Nonce GCM")
 
 
 def parse_aad(aad_hex: str | None) -> bytes:
@@ -107,16 +109,16 @@ def make_output_name(input_path: str, encrypt: bool) -> str:
 def build_crypto_parser() -> argparse.ArgumentParser:
     parser = RussianArgumentParser(
         prog="cryptocore",
-        description="Минимальная утилита для AES-128",
+        description="Утилита для AES-128 и AES-256. Подкоманды: dgst, derive.",
     )
     parser.add_argument("--algorithm", help="алгоритм, сейчас поддерживается aes")
-    parser.add_argument("--mode", help="режим работы: ecb, cbc, cfb, ofb, ctr, gcm")
+    parser.add_argument("--mode", help="режим работы: ecb, cbc, cfb, ofb, ctr, gcm, etm")
     parser.add_argument("--encrypt", action="store_true", help="зашифровать файл")
     parser.add_argument("--decrypt", action="store_true", help="расшифровать файл")
-    parser.add_argument("--key", help="ключ AES-128 в hex-формате")
+    parser.add_argument("--key", help="16 или 32 байта ключа, записанные в hex")
     parser.add_argument("--iv", help="IV в hex-формате для расшифрования")
     parser.add_argument("--nonce", help="nonce GCM в hex-формате (алиас --iv для GCM)")
-    parser.add_argument("--aad", help="associated data в hex-формате для GCM")
+    parser.add_argument("--aad", help="associated data в hex-формате для GCM/ETM")
     parser.add_argument("--input", help="путь к входному файлу")
     parser.add_argument("--output", help="путь к выходному файлу")
     return parser
@@ -141,7 +143,7 @@ def validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
         parser.error("нужно указать --algorithm aes")
 
     if args.mode not in SUPPORTED_MODES:
-        parser.error("нужно указать --mode ecb, cbc, cfb, ofb, ctr или gcm")
+        parser.error("нужно указать --mode ecb, cbc, cfb, ofb, ctr, gcm или etm")
 
     if args.encrypt == args.decrypt:
         parser.error("нужно указать ровно один флаг: --encrypt или --decrypt")
@@ -155,8 +157,11 @@ def validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
     if args.nonce and args.mode != "gcm":
         parser.error("--nonce используется только в режиме gcm")
 
-    if args.aad is not None and args.mode != "gcm":
-        parser.error("--aad используется только в режиме gcm")
+    if args.aad is not None and args.mode not in ("gcm", "etm"):
+        parser.error("--aad используется только в режимах gcm и etm")
+
+    if args.mode == "etm" and args.iv:
+        parser.error("в режиме etm IV хранится внутри зашифрованного файла")
 
     if args.mode == "ecb" and args.iv:
         parser.error("--iv не используется в режиме ecb")
@@ -178,6 +183,11 @@ def encrypt_data(
     if mode == "gcm":
         nonce = parse_nonce(nonce_text) if nonce_text else None
         return GCM(key, nonce).encrypt(data, aad)
+
+    if mode == "etm":
+        if nonce_text:
+            raise ValueError("В режиме etm IV генерируется автоматически")
+        return EncryptThenMAC(key, encryption_key_size=len(key)).encrypt(data, aad)
 
     iv = generate_random_bytes(BLOCK_SIZE)
 
@@ -220,6 +230,11 @@ def decrypt_data(
             nonce = data[:12]
         return GCM(key, nonce).decrypt(data, aad)
 
+    if mode == "etm":
+        if iv_text:
+            raise ValueError("В режиме etm IV должен находиться внутри входного файла")
+        return EncryptThenMAC(key, encryption_key_size=len(key)).decrypt(data, aad)
+
     if iv_text:
         iv = parse_iv(iv_text)
         ciphertext = data
@@ -238,7 +253,40 @@ def decrypt_data(
     raise ValueError("Неподдерживаемый режим")
 
 
+def run_derive(argv: list[str]) -> int:
+    """Обработать CLI-команду вывода ключа из пароля."""
+    parser = RussianArgumentParser(prog="cryptocore derive", description="Получение ключа PBKDF2-HMAC-SHA-256")
+    parser.add_argument("--algorithm", choices=("pbkdf2",), default="pbkdf2")
+    passwords = parser.add_mutually_exclusive_group(required=True)
+    passwords.add_argument("--password", help="пароль в UTF-8")
+    passwords.add_argument("--password-file", help="файл с точными байтами пароля, включая перевод строки")
+    parser.add_argument("--salt", help="соль в hex, по умолчанию случайные 16 байт")
+    parser.add_argument("--iterations", type=int, default=100_000)
+    parser.add_argument("--length", type=int, default=32, help="длина ключа в байтах")
+    parser.add_argument("--output", help="новый файл для двоичного ключа")
+    args = parser.parse_args(argv)
+    try:
+        salt = generate_random_bytes(16) if args.salt is None else parse_hex(args.salt, "Соль")
+        password = bytearray(
+            read_file(args.password_file) if args.password_file is not None else args.password.encode("utf-8")
+        )
+        args.password = None
+        try:
+            key = pbkdf2_hmac_sha256(password, salt, args.iterations, args.length)
+        finally:
+            password[:] = bytes(len(password))
+        if args.output is not None:
+            with open_private_key_file(args.output) as output:
+                output.write(key)
+        print(f"{key.hex()}  {salt.hex()}")
+        return 0
+    except (ValueError, OSError) as error:
+        print(f"Ошибка: {error}", file=sys.stderr)
+        return 1
+
+
 def run_digest(argv: list[str]) -> int:
+    """Вычислить хеш или сформировать и проверить HMAC."""
     parser = build_digest_parser()
     args = parser.parse_args(argv)
 
@@ -293,6 +341,7 @@ def run_digest(argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Выполнить команду и вернуть код завершения."""
     setup_output_encoding()
 
     if argv is None:
@@ -300,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if argv and argv[0] == "dgst":
         return run_digest(argv[1:])
+    if argv and argv[0] == "derive":
+        return run_derive(argv[1:])
 
     parser = build_crypto_parser()
     args = parser.parse_args(argv)

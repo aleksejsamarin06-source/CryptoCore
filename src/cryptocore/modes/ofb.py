@@ -5,6 +5,7 @@ from cryptocore.modes.stream import check_stream_mode_input
 
 
 def encrypt_ofb(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Зашифровать данные в режиме OFB."""
     if len(iv) != BLOCK_SIZE:
         raise ValueError("IV должен быть длиной 16 байт")
 
@@ -19,5 +20,6 @@ def encrypt_ofb(data: bytes, key: bytes, iv: bytes) -> bytes:
 
 
 def decrypt_ofb(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Расшифровать данные в режиме OFB."""
     check_stream_mode_input(data, iv)
     return encrypt_ofb(data, key, iv)

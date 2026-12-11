@@ -29,22 +29,27 @@ ROUND_CONSTANTS = [
 
 
 def rotate_right(value: int, bits: int) -> int:
+    """Циклически сдвинуть 32-битное слово вправо."""
     return ((value >> bits) | (value << (32 - bits))) & MASK_32
 
 
 def sha256_hex(data: bytes) -> str:
+    """Вернуть дайджест SHA-256 в hex."""
     sha = SHA256()
     sha.update(data)
     return sha.hexdigest()
 
 
 class SHA256:
+    """Инкрементальная реализация SHA-256."""
+
     def __init__(self):
         self.hash_values = INITIAL_HASH.copy()
         self.buffer = b""
         self.message_length = 0
 
     def update(self, data: bytes) -> None:
+        """Добавить байты к текущему сообщению."""
         self.message_length += len(data)
         self.buffer += data
 
@@ -53,6 +58,7 @@ class SHA256:
             self.buffer = self.buffer[64:]
 
     def process_block(self, block: bytes) -> None:
+        """Выполнить сжатие одного 64-байтного блока."""
         words = list(struct.unpack(">16I", block))
 
         for i in range(16, 64):
@@ -85,10 +91,8 @@ class SHA256:
         ]
 
     def digest(self) -> bytes:
-        copy = SHA256()
-        copy.hash_values = self.hash_values.copy()
-        copy.buffer = self.buffer
-        copy.message_length = self.message_length
+        """Вернуть двоичный дайджест, сохраняя состояние объекта."""
+        copy = self.copy()
 
         bit_length = copy.message_length * 8
         copy.buffer += b"\x80"
@@ -105,4 +109,13 @@ class SHA256:
         return b"".join(struct.pack(">I", value) for value in copy.hash_values)
 
     def hexdigest(self) -> str:
+        """Вернуть дайджест в hex."""
         return self.digest().hex()
+
+    def copy(self) -> "SHA256":
+        """Создать независимую копию состояния хеша."""
+        clone = SHA256.__new__(SHA256)
+        clone.hash_values = self.hash_values.copy()
+        clone.buffer = self.buffer
+        clone.message_length = self.message_length
+        return clone

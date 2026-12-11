@@ -4,6 +4,7 @@ from cryptocore.padding import BLOCK_SIZE, add_pkcs7_padding, remove_pkcs7_paddi
 
 
 def encrypt_cbc(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Зашифровать данные в режиме CBC."""
     if len(iv) != BLOCK_SIZE:
         raise ValueError("IV должен быть длиной 16 байт")
 
@@ -21,6 +22,7 @@ def encrypt_cbc(data: bytes, key: bytes, iv: bytes) -> bytes:
 
 
 def decrypt_cbc(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Расшифровать данные в режиме CBC."""
     if len(iv) != BLOCK_SIZE:
         raise ValueError("IV должен быть длиной 16 байт")
     if len(data) == 0 or len(data) % BLOCK_SIZE != 0:

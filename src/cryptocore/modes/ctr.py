@@ -5,6 +5,7 @@ from cryptocore.modes.stream import check_stream_mode_input
 
 
 def encrypt_ctr(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Зашифровать данные в режиме CTR."""
     if len(iv) != BLOCK_SIZE:
         raise ValueError("IV должен быть длиной 16 байт")
 
@@ -21,5 +22,6 @@ def encrypt_ctr(data: bytes, key: bytes, iv: bytes) -> bytes:
 
 
 def decrypt_ctr(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Расшифровать данные в режиме CTR."""
     check_stream_mode_input(data, iv)
     return encrypt_ctr(data, key, iv)

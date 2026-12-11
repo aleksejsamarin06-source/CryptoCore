@@ -6,6 +6,7 @@ from cryptocore.csprng import generate_random_bytes
 BLOCK_SIZE = 16
 NONCE_SIZE = 12
 TAG_SIZE = 16
+MAX_DATA_SIZE = ((1 << 32) - 2) * BLOCK_SIZE
 REDUCTION_CONSTANT = 0xE1000000000000000000000000000000
 
 
@@ -23,6 +24,8 @@ class GCM:
 
         self.key = bytes(key)
         self.nonce = bytes(nonce) if nonce is not None else generate_random_bytes(NONCE_SIZE)
+        self._random_nonce = nonce is None
+        self._used_for_encryption = False
         self._hash_subkey = int.from_bytes(encrypt_block(bytes(BLOCK_SIZE), self.key), "big")
 
     @staticmethod
@@ -88,6 +91,14 @@ class GCM:
         return bytes(result)
 
     def encrypt_detached(self, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
+        """Вернуть пару (шифртекст, тег), используя nonce объекта."""
+        if len(plaintext) > MAX_DATA_SIZE:
+            raise ValueError("Данные превышают предел AES-GCM")
+        if self._used_for_encryption:
+            if not self._random_nonce:
+                raise ValueError("Явный nonce GCM можно использовать для шифрования один раз")
+            self.nonce = generate_random_bytes(NONCE_SIZE)
+        self._used_for_encryption = True
         initial_counter = self._initial_counter()
         ciphertext = self._crypt(bytes(plaintext), initial_counter)
         authentication = self._ghash(aad, ciphertext)
@@ -96,6 +107,9 @@ class GCM:
         return ciphertext, tag
 
     def decrypt_detached(self, ciphertext: bytes, tag: bytes, aad: bytes = b"") -> bytes:
+        """Проверить отдельный тег и вернуть открытый текст."""
+        if len(ciphertext) > MAX_DATA_SIZE:
+            raise ValueError("Данные превышают предел AES-GCM")
         if len(tag) != TAG_SIZE:
             raise AuthenticationError("неверная длина тега GCM")
 
@@ -109,10 +123,12 @@ class GCM:
         return self._crypt(bytes(ciphertext), initial_counter)
 
     def encrypt(self, plaintext: bytes, aad: bytes = b"") -> bytes:
+        """Вернуть nonce, шифртекст и тег одним пакетом."""
         ciphertext, tag = self.encrypt_detached(plaintext, aad)
         return self.nonce + ciphertext + tag
 
     def decrypt(self, data: bytes, aad: bytes = b"") -> bytes:
+        """Проверить тег пакета с nonce объекта и вернуть открытый текст."""
         data = bytes(data)
         if data.startswith(self.nonce) and len(data) >= len(self.nonce) + TAG_SIZE:
             data = data[len(self.nonce):]

@@ -5,6 +5,7 @@ from cryptocore.modes.stream import check_stream_mode_input
 
 
 def encrypt_cfb(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Зашифровать данные в режиме CFB."""
     if len(iv) != BLOCK_SIZE:
         raise ValueError("IV должен быть длиной 16 байт")
 
@@ -21,6 +22,7 @@ def encrypt_cfb(data: bytes, key: bytes, iv: bytes) -> bytes:
 
 
 def decrypt_cfb(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """Расшифровать данные в режиме CFB."""
     check_stream_mode_input(data, iv)
 
     result = []

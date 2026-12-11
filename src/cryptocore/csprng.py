@@ -2,6 +2,7 @@ import os
 
 
 def generate_random_bytes(num_bytes: int) -> bytes:
+    """Получить заданное число случайных байтов от операционной системы."""
     if num_bytes <= 0:
         raise ValueError("Количество байт должно быть положительным")
 

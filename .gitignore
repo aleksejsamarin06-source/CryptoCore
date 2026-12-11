@@ -12,7 +12,10 @@ dist/
 *.bin
 *.dec
 plain.txt
+password.txt
 decoded.txt
 ciphertext_only.bin
 iv.bin
 nist_test_data.bin
+.coverage
+htmlcov/
